@@ -1,4 +1,9 @@
 import React from 'react';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
+import remarkMath from 'remark-math';
+import rehypeKatex from 'rehype-katex';
+import 'katex/dist/katex.min.css';
 import { Sparkles, CheckCircle2, HelpCircle, Copy, AlertTriangle, Layers, Tag } from 'lucide-react';
 
 export default function OverviewTab({ analysis, onSelectQuestion, onCopyText }) {
@@ -64,7 +69,14 @@ export default function OverviewTab({ analysis, onSelectQuestion, onCopyText }) 
             <Copy size={14} />
           </button>
         </div>
-        <p className="summary-text">{summary || 'No summary generated.'}</p>
+        <div className="summary-text">
+          <ReactMarkdown
+            remarkPlugins={[remarkGfm, remarkMath]}
+            rehypePlugins={[[rehypeKatex, { throwOnError: false }]]}
+          >
+            {summary || 'No summary generated.'}
+          </ReactMarkdown>
+        </div>
       </div>
 
       {/* Key Findings Card */}
@@ -86,7 +98,13 @@ export default function OverviewTab({ analysis, onSelectQuestion, onCopyText }) 
           <div className="key-points-list">
             {key_points.map((pt, idx) => (
               <div key={idx} className="key-point-item">
-                <span>{pt}</span>
+                <ReactMarkdown
+                  remarkPlugins={[remarkGfm, remarkMath]}
+                  rehypePlugins={[[rehypeKatex, { throwOnError: false }]]}
+                  components={{ p: ({ children }) => <span>{children}</span> }}
+                >
+                  {pt}
+                </ReactMarkdown>
               </div>
             ))}
           </div>

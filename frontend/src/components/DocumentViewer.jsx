@@ -1,10 +1,17 @@
 import React, { useState, useRef } from 'react';
 import { 
   Upload, FileText, Image as ImageIcon, ZoomIn, ZoomOut, RotateCcw, 
-  Download, RefreshCw, Sparkles, FileSearch 
+  Download, RefreshCw, Sparkles, Zap, Eye
 } from 'lucide-react';
 
-export default function DocumentViewer({ session, isUploading, onFileUpload, onReset, onLoadSample }) {
+export default function DocumentViewer({
+  session,
+  uploadingDoc,
+  isUploading,
+  onFileUpload,
+  onReset,
+  onLoadSample
+}) {
   const [zoom, setZoom] = useState(1);
   const [isDragOver, setIsDragOver] = useState(false);
   const fileInputRef = useRef(null);
@@ -40,8 +47,11 @@ export default function DocumentViewer({ session, isUploading, onFileUpload, onR
     return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
   };
 
-  // If no document is currently loaded
-  if (!session) {
+  // Determine current active document (loaded session OR currently uploading document for instant preview)
+  const activeDoc = session || uploadingDoc;
+
+  // If no document is currently loaded and none is being uploaded
+  if (!activeDoc) {
     return (
       <div className="viewer-panel">
         <div className="dropzone-container" onDragOver={handleDragOver} onDragLeave={handleDragLeave} onDrop={handleDrop}>
@@ -58,11 +68,11 @@ export default function DocumentViewer({ session, isUploading, onFileUpload, onR
             </div>
             <div>
               <h3 className="dropzone-title">
-                {isUploading ? 'Analyzing Document with AI...' : 'Drag & Drop PDF or Image'}
+                {isUploading ? 'Preparing document...' : 'Drag & Drop PDF or Image'}
               </h3>
               <p className="dropzone-desc">
                 {isUploading 
-                  ? 'Extracting visual layout, text, tables, and insights...' 
+                  ? 'Initializing multimodal vision pipeline...' 
                   : 'or click to browse from your computer'}
               </p>
             </div>
@@ -85,17 +95,22 @@ export default function DocumentViewer({ session, isUploading, onFileUpload, onR
     );
   }
 
-  const isPdf = session.mime_type?.includes('pdf');
+  const isPdf = activeDoc.mime_type?.includes('pdf') || activeDoc.filename?.toLowerCase().endsWith('.pdf');
   const apiBase = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
-  const fileUrl = session.local_url || (apiBase ? `${apiBase}/api/file/${session.session_id}` : `/api/file/${session.session_id}`);
+  const fileUrl = activeDoc.local_url || (activeDoc.session_id ? (apiBase ? `${apiBase}/api/file/${activeDoc.session_id}` : `/api/file/${activeDoc.session_id}`) : '');
 
   return (
     <div className="viewer-panel">
       <div className="viewer-header">
-        <div className="file-info" title={session.filename}>
+        <div className="file-info" title={activeDoc.filename}>
           {isPdf ? <FileText size={16} color="var(--accent-rose)" /> : <ImageIcon size={16} color="var(--secondary)" />}
-          <strong>{session.filename}</strong>
-          <span>({formatBytes(session.size_bytes)})</span>
+          <strong>{activeDoc.filename}</strong>
+          <span>({formatBytes(activeDoc.size_bytes || activeDoc.size)})</span>
+          {isUploading && (
+            <span className="file-status-pill">
+              <Zap size={11} className="pulse-fast" /> Scanning
+            </span>
+          )}
         </div>
 
         <div className="viewer-controls">
@@ -113,29 +128,43 @@ export default function DocumentViewer({ session, isUploading, onFileUpload, onR
             </>
           )}
 
-          <a href={fileUrl} download={session.filename} className="btn-icon-only btn-sm" title="Download Original">
-            <Download size={14} />
-          </a>
+          {fileUrl && !isUploading && (
+            <a href={fileUrl} download={activeDoc.filename} className="btn-icon-only btn-sm" title="Download Original">
+              <Download size={14} />
+            </a>
+          )}
 
-          <button className="btn btn-secondary btn-sm" onClick={onReset} title="Upload New File">
+          <button className="btn btn-secondary btn-sm" onClick={onReset} disabled={isUploading} title="Upload New File">
             <Upload size={14} /> New File
           </button>
         </div>
       </div>
 
       <div className="viewer-content">
+        {/* Document Render (Instant Blob Preview) */}
         {isPdf ? (
           <iframe 
             src={fileUrl} 
-            title={session.filename}
+            title={activeDoc.filename}
           />
         ) : (
           <div className="image-preview-wrapper" style={{ transform: `scale(${zoom})` }}>
             <img 
               src={fileUrl} 
-              alt={session.filename} 
+              alt={activeDoc.filename} 
               className="image-preview" 
             />
+          </div>
+        )}
+
+        {/* Real-time AI Vision Scanning Beam Overlay during Upload */}
+        {isUploading && (
+          <div className="viewer-scanning-overlay">
+            <div className="scanner-laser-line" />
+            <div className="scanner-status-badge">
+              <Eye size={13} className="scanner-badge-icon" />
+              <span>AI Multimodal Vision Ingestion Active</span>
+            </div>
           </div>
         )}
       </div>

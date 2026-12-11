@@ -3,13 +3,15 @@ import uuid
 from typing import Optional, List, Dict, Any
 from fastapi import FastAPI, UploadFile, File, Header, HTTPException, Body
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import Response, JSONResponse
+from fastapi.responses import Response, JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
 from gemini_service import (
     analyze_document,
     chat_with_document,
+    stream_chat_with_document,
     extract_structured_data,
+    verify_api_key,
     get_api_key,
     get_client,
     PREFERRED_MODELS
@@ -57,20 +59,7 @@ async def verify_key(payload: VerifyKeyRequest):
     if not key:
         raise HTTPException(status_code=400, detail="API key is empty")
     try:
-        client = get_client(key)
-        # Test a minimal prompt with gemini-2.5-flash or gemini-2.0-flash
-        res = None
-        for model in PREFERRED_MODELS:
-            try:
-                res = client.models.generate_content(
-                    model=model,
-                    contents="Reply with 'OK'"
-                )
-                if res and res.text:
-                    return {"valid": True, "model": model, "message": "API key verified successfully!"}
-            except Exception:
-                continue
-        return {"valid": False, "message": "Key failed to authenticate with Gemini models."}
+        return await verify_api_key(key)
     except Exception as e:
         return {"valid": False, "message": str(e)}
 
@@ -170,6 +159,32 @@ async def chat_endpoint(
     )
 
     return {"reply": reply}
+
+
+@app.post("/api/chat/stream")
+async def chat_stream_endpoint(
+    req: ChatRequest,
+    x_gemini_api_key: Optional[str] = Header(None)
+):
+    """Streaming conversational endpoint for immediate first-token delivery."""
+    doc = SESSION_STORE.get(req.session_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document session not found. Please re-upload.")
+
+    return StreamingResponse(
+        stream_chat_with_document(
+            file_bytes=doc["bytes"],
+            mime_type=doc["mime_type"],
+            message=req.message,
+            history=req.history or [],
+            api_key=x_gemini_api_key,
+        ),
+        media_type="text/plain; charset=utf-8",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 @app.post("/api/extract")
 async def extract_endpoint(

@@ -7,6 +7,7 @@ import DocumentViewer from './components/DocumentViewer';
 import OverviewTab from './components/OverviewTab';
 import ChatTab from './components/ChatTab';
 import ExtractTab from './components/ExtractTab';
+import LoadingInterface from './components/LoadingInterface';
 
 const TABS = [
   { id: 'overview', label: 'Overview', icon: Sparkles },
@@ -28,6 +29,7 @@ const readError = async (res, fallback) => {
 export default function App() {
   // Document & session state
   const [session, setSession] = useState(null);
+  const [uploadingDoc, setUploadingDoc] = useState(null);
   const [isUploading, setIsUploading] = useState(false);
   const [activeTab, setActiveTab] = useState('overview');
 
@@ -40,8 +42,14 @@ export default function App() {
   // Toast feedback
   const [toast, setToast] = useState(null);
   const toastTimer = useRef(null);
+  const uploadProgressTimer = useRef(null);
 
-  useEffect(() => () => clearTimeout(toastTimer.current), []);
+  useEffect(() => () => {
+    clearTimeout(toastTimer.current);
+    if (uploadProgressTimer.current) {
+      clearInterval(uploadProgressTimer.current);
+    }
+  }, []);
 
   const API_BASE = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
 
@@ -64,20 +72,85 @@ export default function App() {
   }, []);
 
   const resetSession = () => {
+    if (uploadProgressTimer.current) {
+      clearInterval(uploadProgressTimer.current);
+      uploadProgressTimer.current = null;
+    }
+    if (uploadingDoc?.localUrl) {
+      try { URL.revokeObjectURL(uploadingDoc.localUrl); } catch (_) {}
+    }
     if (session?.local_url) {
       try { URL.revokeObjectURL(session.local_url); } catch (_) {}
     }
+    setUploadingDoc(null);
+    setIsUploading(false);
     setSession(null);
     setChatMessages([]);
     setExtractedData(null);
     setActiveTab('overview');
   };
 
-  // Upload file to backend
+  // Upload file to backend with instant preview & animated progress
   const handleFileUpload = async (file) => {
-    setIsUploading(true);
-    // Instant local blob URL so document renders immediately with 0 latency & no 404s
+    if (uploadProgressTimer.current) {
+      clearInterval(uploadProgressTimer.current);
+      uploadProgressTimer.current = null;
+    }
+
+    if (uploadingDoc?.localUrl) {
+      try { URL.revokeObjectURL(uploadingDoc.localUrl); } catch (_) {}
+    }
+    if (session?.local_url) {
+      try { URL.revokeObjectURL(session.local_url); } catch (_) {}
+    }
+
+    // Instant local blob URL so document preview renders immediately
     const localUrl = URL.createObjectURL(file);
+    const startTime = Date.now();
+
+    setUploadingDoc({
+      file,
+      localUrl,
+      filename: file.name,
+      size_bytes: file.size,
+      mime_type: file.type,
+      progress: 18,
+      stage: 'reading',
+      elapsedSeconds: 0,
+    });
+    setIsUploading(true);
+
+    // Dynamic realistic progress simulation based on elapsed time
+    uploadProgressTimer.current = setInterval(() => {
+      const elapsed = (Date.now() - startTime) / 1000;
+      setUploadingDoc((prev) => {
+        if (!prev) return prev;
+        let progress = prev.progress;
+        let stage = prev.stage;
+
+        if (elapsed < 0.7) {
+          progress = Math.min(32, 18 + elapsed * 20);
+          stage = 'reading';
+        } else if (elapsed < 1.8) {
+          progress = Math.min(68, 32 + (elapsed - 0.7) * 32);
+          stage = 'ocr';
+        } else if (elapsed < 3.2) {
+          progress = Math.min(90, 68 + (elapsed - 1.8) * 16);
+          stage = 'gemini';
+        } else {
+          progress = Math.min(97, 90 + (elapsed - 3.2) * 2.2);
+          stage = 'structuring';
+        }
+
+        return {
+          ...prev,
+          progress,
+          stage,
+          elapsedSeconds: elapsed,
+        };
+      });
+    }, 100);
+
     const formData = new FormData();
     formData.append('file', file);
 
@@ -92,35 +165,53 @@ export default function App() {
       }
 
       const data = await response.json();
+
+      if (uploadProgressTimer.current) {
+        clearInterval(uploadProgressTimer.current);
+        uploadProgressTimer.current = null;
+      }
+
+      // Smooth completion pulse
+      setUploadingDoc((prev) => prev ? { ...prev, progress: 100, stage: 'complete' } : null);
+
+      await new Promise((resolve) => setTimeout(resolve, 120));
+
       setSession({ ...data, local_url: localUrl });
+      setUploadingDoc(null);
+      setIsUploading(false);
       setExtractedData(null);
       setChatMessages([]);
       setActiveTab('overview');
       showToast('Document analyzed successfully!');
     } catch (err) {
+      if (uploadProgressTimer.current) {
+        clearInterval(uploadProgressTimer.current);
+        uploadProgressTimer.current = null;
+      }
       URL.revokeObjectURL(localUrl);
-      showToast(err.message || 'Upload failed', 'error');
-    } finally {
+      setUploadingDoc(null);
       setIsUploading(false);
+      showToast(err.message || 'Upload failed', 'error');
     }
   };
 
-  // Chat with document
+  // Chat with document (streamed for instant first-token display)
   const handleSendMessage = async (userMessage) => {
     if (!session) return;
 
-    const newMessages = [...chatMessages, { role: 'user', content: userMessage }];
+    const historySnapshot = chatMessages;
+    const newMessages = [...historySnapshot, { role: 'user', content: userMessage }];
     setChatMessages(newMessages);
     setIsTyping(true);
 
     try {
-      const res = await apiFetch('/api/chat', {
+      const res = await apiFetch('/api/chat/stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           session_id: session.session_id,
           message: userMessage,
-          history: chatMessages,
+          history: historySnapshot,
         }),
       });
 
@@ -128,8 +219,32 @@ export default function App() {
         throw new Error(await readError(res, 'Chat request failed'));
       }
 
-      const data = await res.json();
-      setChatMessages([...newMessages, { role: 'assistant', content: data.reply }]);
+      if (!res.body) {
+        const text = await res.text();
+        setChatMessages([...newMessages, { role: 'assistant', content: text }]);
+        return;
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let accumulated = '';
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        const chunk = decoder.decode(value, { stream: true });
+        if (!chunk) continue;
+        accumulated += chunk;
+        setChatMessages([...newMessages, { role: 'assistant', content: accumulated }]);
+      }
+
+      const trailing = decoder.decode();
+      if (trailing) {
+        accumulated += trailing;
+        setChatMessages([...newMessages, { role: 'assistant', content: accumulated }]);
+      } else if (!accumulated) {
+        setChatMessages([...newMessages, { role: 'assistant', content: 'No response generated.' }]);
+      }
     } catch (err) {
       setChatMessages([
         ...newMessages,
@@ -298,6 +413,7 @@ export default function App() {
         {/* Left: PDF / image viewer */}
         <DocumentViewer
           session={session}
+          uploadingDoc={uploadingDoc}
           isUploading={isUploading}
           onFileUpload={handleFileUpload}
           onReset={resetSession}
@@ -314,7 +430,7 @@ export default function App() {
                 aria-selected={activeTab === id}
                 className={`tab-btn ${activeTab === id ? 'active' : ''}`}
                 onClick={() => handleTabClick(id)}
-                disabled={!session}
+                disabled={!session || isUploading}
               >
                 <Icon size={14} /> {label}
                 {id === 'chat' && chatMessages.length > 0 && (
@@ -324,8 +440,10 @@ export default function App() {
             ))}
           </div>
 
-          <div className="studio-body" key={`${session ? 'doc' : 'empty'}-${activeTab}`}>
-            {!session ? (
+          <div className="studio-body" key={`${session ? 'doc' : isUploading ? 'loading' : 'empty'}-${activeTab}`}>
+            {isUploading && uploadingDoc ? (
+              <LoadingInterface uploadingDoc={uploadingDoc} />
+            ) : !session ? (
               <div className="empty-state">
                 <div className="empty-state-icon">
                   <FileText size={34} />

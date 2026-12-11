@@ -1,6 +1,9 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import remarkMath from 'remark-math';
+import rehypeKatex from 'rehype-katex';
+import 'katex/dist/katex.min.css';
 import {
   Send, Bot, User, Sparkles, Copy, Check, Terminal, ArrowDown,
   Table as TableIcon, FileSpreadsheet, ListChecks, Wallet, FileText
@@ -246,7 +249,11 @@ export default function ChatTab({ messages, isTyping, onSendMessage }) {
                   {msg.role === 'assistant' ? (
                     <>
                       <div className="chat-markdown">
-                        <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
+                        <ReactMarkdown
+                          remarkPlugins={[remarkGfm, remarkMath]}
+                          rehypePlugins={[[rehypeKatex, { throwOnError: false }]]}
+                          components={markdownComponents}
+                        >
                           {msg.content}
                         </ReactMarkdown>
                       </div>
@@ -278,7 +285,7 @@ export default function ChatTab({ messages, isTyping, onSendMessage }) {
             ))
           )}
 
-          {isTyping && (
+          {isTyping && messages[messages.length - 1]?.role !== 'assistant' && (
             <div className="chat-bubble assistant">
               <div className="bubble-avatar">
                 <Sparkles size={16} className="pulse" />
